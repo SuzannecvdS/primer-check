@@ -8,6 +8,7 @@ library(plotly)
 library(lubridate)
 library(rhandsontable)
 library(Biostrings)
+library(pwalign)
 library(ape)
 
 options(shiny.maxRequestSize=100*1024^2)
@@ -120,6 +121,16 @@ ui <- dashboardPage(skin = "red",
 )
 
 server <- function(input, output, session) {
+
+    dnabin_rownames <- function(x) {
+      dimnames <- attr(x, "dimnames")
+      if (!is.null(dimnames) && length(dimnames) >= 1 && !is.null(dimnames[[1]])) {
+        return(as.character(dimnames[[1]]))
+      }
+      names <- tryCatch(rownames(x), error = function(e) NULL)
+      if (!is.null(names)) return(as.character(names))
+      rep("", nrow(x))
+    }
   
     f2si<-function (number, rounding=F, digits=ifelse(rounding, NA, 6)) {
       lut <- c(1e-24, 1e-21, 1e-18, 1e-15, 1e-12, 1e-09, 1e-06, 
@@ -160,19 +171,19 @@ server <- function(input, output, session) {
     )
     
     output$example_hot <- renderRHandsontable({
-        data <- fread("name	sequence	type	Institute	gene	set
-Target 1 	CCCTGTGGGTTTTACACTTAA	FWD	Institute X	Orf1b	1
-Target 1	ACGATTGTGCATCAGCTGA	PROBE	Institute X	Orf1b	1
-Target 1 	CCCTGTGGGTTTTACACTTAA	RE	Institute X	Orf1b	1
-Target 2	ACGATTGTGCATCAGCTGA	FWD	Institute X	Orf1b	2
-Target 2 	CCCTGTGGGTTTTACACTTAA	PROBE	Institute X	Orf1b	2
-Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
+        data <- fread("Name\tSequence\tType\tOrigin\tGene\tSet
+Target 1 Forward\tCCCTGTGGGTTTTACACTTAA\tFWD\tInstitute X\tOrf1b\t1
+Target 1 Probe\tACGATTGTGCATCAGCTGA\tPROBE\tInstitute X\tOrf1b\t1
+Target 1 Reverse\tCCCTGTGGGTTTTACACTTAA\tRE\tInstitute X\tOrf1b\t1
+Target 2 Forward\tACGATTGTGCATCAGCTGA\tFWD\tInstitute X\tOrf1b\t2
+Target 2 Probe\tCCCTGTGGGTTTTACACTTAA\tPROBE\tInstitute X\tOrf1b\t2
+Target 2 Reverse\tACGATTGTGCATCAGCTGA\tRE\tInstitute X\tOrf1b\t2", header=TRUE)
         rhandsontable(data, readOnly = T)
     })
     
     aln_data <- reactive({
       
-      if (input$example_data & !isTruthy(input$ref_input)) {
+      if (isTRUE(input$example_data) && !isTruthy(input$ref_input)) {
         refs <- read.dna("example_data.fasta", format = "fasta")
       } else {
         req(input$ref_input)
@@ -183,13 +194,13 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
     })
     
     output$refs_table <- renderRHandsontable({
-        refnames <- data.table(fasta_header=rownames(aln_data()))
+        refnames <- data.table(fasta_header=dnabin_rownames(aln_data()))
         rhandsontable(refnames, readOnly = TRUE, height = 600)
     })
     
     output$primer_table <- renderRHandsontable({
       
-      if (input$example_data & !isTruthy(input$primer_input)) {
+      if (isTRUE(input$example_data) && !isTruthy(input$primer_input)) {
         primers <- fread("example_data.csv")
       } else {
         req(input$primer_input)
@@ -215,7 +226,7 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
     primer_positions <- reactive({
       
       #Assume that the first sequence in the file is the reference sequence
-      if (input$example_data & !isTruthy(input$ref_input)) {
+      if (isTRUE(input$example_data) && !isTruthy(input$ref_input)) {
         ref <- readDNAStringSet("example_data.fasta", nrec = 1)
       } else {
         req(input$ref_input)
@@ -231,7 +242,7 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
       
       #Generate substitutionmatrix for pairwise alignment
       submat <- matrix(nrow = 16, ncol = 16)
-      submat[1:15,1:15] <- nucleotideSubstitutionMatrix()
+      submat[1:15,1:15] <- pwalign::nucleotideSubstitutionMatrix()
       submat[,16] <- 0
       submat[16,] <- 0
       submat[submat!=0] <- 1
@@ -244,7 +255,7 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
       submat[1:14,15] <- 0.5
       
       #Generate a pairwise alignment of all primers with the reference sequence
-      result <- pairwiseAlignment(patterns, ref, substitutionMatrix = submat,  gapOpening = -1, gapExtension = -1, type = "local")
+      result <- pwalign::pairwiseAlignment(patterns, ref, substitutionMatrix = submat, gapOpening = -1, gapExtension = -1, type = "local")
       result_score <- score(result)
       
       #Determine if there are any misalignments with the reference
@@ -295,7 +306,7 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
     
     find_discrepancies <- reactive({
       primer_ranges <- ranges(Views(primer_positions()))
-      primer_seq <- pattern(primer_positions())
+      primer_seq <- as.character(pattern(primer_positions()))
       
       basefreq <- req(calculate_basefrequencies())
       
@@ -304,7 +315,7 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
         primer_basefreq <- basefreq[start(primer_ranges[n]):end(primer_ranges[n]),-15]
         
         #Check each nucleotide in the primer for mismatches
-        mismatch <- sapply(seq(width(primer_seq[n])), function(nt) {
+        mismatch <- sapply(seq(nchar(primer_seq[n])), function(nt) {
           primer_nt <- str_sub(primer_seq[n],nt,nt)
           basefreq_nt <- str_to_upper(colnames(primer_basefreq))
           
@@ -406,14 +417,14 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
       primer_data <- hot_to_r(input$primer_table)[primer_selected,]
       
       primer_ranges <- ranges(Views(primer_positions()))[primer_selected]
-      primer_seq <- pattern(primer_positions())[primer_selected]
+      primer_seq <- as.character(pattern(primer_positions())[primer_selected])
       
       basefreq <- req(calculate_basefrequencies())
 
       primer_basefreq <- data.table(basefreq[start(primer_ranges):end(primer_ranges),])
       
       if (primer_data$Type=="RE") {
-        primer_seq <- reverseComplement(DNAStringSet(primer_seq))
+        primer_seq <- as.character(reverseComplement(DNAStringSet(primer_seq)))
         colnames(primer_basefreq)[1:14] <- as.character(reverseComplement(DNAStringSet(colnames(primer_basefreq)[1:14])))
         primer_basefreq <- primer_basefreq[rev(seq(nrow(primer_basefreq))),]
       }
@@ -482,10 +493,10 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
         primer_data <- hot_to_r(input$primer_table)[primer_selected,]
         
         primer_ranges <- ranges(Views(primer_positions()))[primer_selected]
-        primer_seq <- pattern(primer_positions())[primer_selected]
+        primer_seq <- as.character(pattern(primer_positions())[primer_selected])
         
-        if (primer_data$Type=="RE") {
-          primer_seq <- reverseComplement(DNAStringSet(primer_seq))
+        if (primer_data$Type == "RE") {
+          primer_seq <- as.character(reverseComplement(DNAStringSet(primer_seq)))
         }
         
         clickData <- select_data$muttable_click
@@ -506,7 +517,12 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
         } else {
           aln_selected <- which(aln_nt==query_nt)
         }
-        
+
+        if (length(aln_selected) == 0) {
+          return(h4("No sequences contain this nucleotide category at the selected position."))
+        }
+
+        aln_names <- dnabin_rownames(aln_seqs)[aln_selected]
         aln_seqs <- apply(as.character(aln_seqs[aln_selected,]), c(1,2), str_to_upper)
         
         add_color <- function(n){
@@ -537,7 +553,7 @@ Target 2	ACGATTGTGCATCAGCTGA	RE	Institute X	Orf1b	2",header=T)
         primer_text <- paste(sapply(str_split(primer_seq,'', simplify = T), add_color), collapse='')
         
         aln_text <- sapply(aln_data, function(x) paste(start(primer_ranges), x, end(primer_ranges), sep="\t"))
-        aln_text <- paste(aln_text, rownames(aln_seqs), sep="\t")
+        aln_text <- paste(aln_text, aln_names, sep="\t")
         
         HTML(
             paste0(
